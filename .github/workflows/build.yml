@@ -1,0 +1,82 @@
+name: Build WCDuoGlass hotd0g IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "wcduoglass-patched.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show runner and Xcode versions
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Unzip patched source
+        run: |
+          if [ ! -f wcduoglass-patched.zip ]; then
+            echo "找不到 wcduoglass-patched.zip。请先把它上传到仓库根目录。"
+            exit 1
+          fi
+          rm -rf src
+          mkdir -p src
+          unzip -q wcduoglass-patched.zip -d src
+          find src -maxdepth 2 -type f | head -40 || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: src/WCDuoGlass-hotd0g
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: src/WCDuoGlass-hotd0g
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project WCDuoGlass.xcodeproj \
+            -scheme WCDuoGlass \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        working-directory: src/WCDuoGlass-hotd0g
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d -print -quit)
+          if [ -z "$APP" ]; then
+            echo "没有找到编译出来的 .app"
+            exit 1
+          fi
+          echo "APP=$APP"
+          rm -rf Payload WCDuoGlass-hotd0g-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/WCDuoGlass.app
+          # 不重新签名；Sideloadly / AltStore / SideStore 会用你的 Apple ID 重签。
+          zip -qry WCDuoGlass-hotd0g-unsigned.ipa Payload
+          ls -lh WCDuoGlass-hotd0g-unsigned.ipa
+          shasum -a 256 WCDuoGlass-hotd0g-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WCDuoGlass-hotd0g-unsigned-IPA
+          path: src/WCDuoGlass-hotd0g/WCDuoGlass-hotd0g-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
